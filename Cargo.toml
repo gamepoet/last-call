@@ -1,0 +1,62 @@
+[package]
+name = "last-call"
+version = "0.0.1"
+edition = "2024"
+# The oldest Rust with edition 2024. The dependencies ask for 1.71. CI checks
+# it builds.
+rust-version = "1.85"
+description = "Get out of the way when the system asks to unmount a volume"
+repository = "https://github.com/gamepoet/last-call"
+license = "MIT OR Apache-2.0"
+keywords = ["unmount", "eject", "volume", "disk", "macos"]
+categories = ["filesystem", "os::macos-apis"]
+readme = "README.md"
+# The package holds the crate and nothing else: no tests (they attach disk
+# images), no CI, no notes that happen to sit in the working tree.
+include = [
+  "/src",
+  "/examples",
+  "/README.md",
+  "/CHANGELOG.md",
+  "/LICENSE-MIT",
+  "/LICENSE-APACHE",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+default-target = "aarch64-apple-darwin"
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+
+[features]
+# `last_call::testing`: requests and watchers no system feeds, for testing.
+testing = []
+
+# Disk Arbitration, as `objc2` generates it from Apple's headers: the session,
+# the unmount approval and a disk's description. Default features off. Its
+# `dispatch2` feature is not taken: each watcher schedules its session on the
+# run loop of a thread of its own, so nothing here needs a dispatch queue.
+#
+# Core Foundation is what those calls take and return: the run loop the
+# session is scheduled on, the description dictionary, the mount point's URL.
+#
+# Both on the objc2 family's 0.3 releases, which a program's other objc2 crates
+# share, so it builds one copy.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-disk-arbitration = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "DADisk",
+  "DADissenter",
+  "DASession",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CFDate",
+  "CFDictionary",
+  "CFRunLoop",
+  "CFString",
+  "CFURL",
+] }
+
+[dev-dependencies]
+# The documentation's example, and the tests that await a watcher.
+tokio = { version = "1", default-features = false, features = ["macros", "rt"] }
