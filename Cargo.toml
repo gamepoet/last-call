@@ -8,8 +8,8 @@ rust-version = "1.85"
 description = "Get out of the way when the system asks to unmount a volume"
 repository = "https://github.com/gamepoet/last-call"
 license = "MIT OR Apache-2.0"
-keywords = ["unmount", "eject", "volume", "disk", "macos"]
-categories = ["filesystem", "os::macos-apis"]
+keywords = ["unmount", "eject", "volume", "macos", "windows"]
+categories = ["filesystem", "os::macos-apis", "os::windows-apis"]
 readme = "README.md"
 # The package holds the crate and nothing else: no tests (they attach disk
 # images), no CI, no notes that happen to sit in the working tree.
@@ -25,7 +25,7 @@ include = [
 [package.metadata.docs.rs]
 all-features = true
 default-target = "aarch64-apple-darwin"
-targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
 [features]
 # `last_call::testing`: requests and watchers no system feeds, for testing.
@@ -55,6 +55,18 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
   "CFRunLoop",
   "CFString",
   "CFURL",
+] }
+
+# The Windows API, as Microsoft generates it from its headers: device
+# notifications (the query-remove), the volume list, and a volume's handle and
+# mount paths. Only those parts are compiled.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Ioctl",
 ] }
 
 [dev-dependencies]

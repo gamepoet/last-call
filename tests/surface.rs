@@ -21,10 +21,10 @@ fn every_type_is_send_and_sync() {
     }
 }
 
-/// Off macOS, `start` answers `Unsupported`.
-#[cfg(not(target_os = "macos"))]
+/// Where the system does not ask, `start` answers `Unsupported`.
+#[cfg(not(any(target_os = "macos", windows)))]
 #[test]
-fn start_is_unsupported_off_macos() {
+fn start_is_unsupported_where_the_system_does_not_ask() {
     assert!(matches!(
         VolumeWatcher::start(),
         Err(StartError::Unsupported)

@@ -49,14 +49,41 @@ jobs:
         if: failure()
         run: /usr/bin/log show --last 20m --style compact --predicate 'process == "diskarbitrationd"' | tail -n 400
 
-  # Off macOS the crate compiles, `start` answers `Unsupported`,
-  # and `testing` works.
-  elsewhere:
-    name: Off macOS (${{ matrix.os }})
+  # Intel and Arm. The tests on a real system make virtual disks with
+  # `diskpart`, which needs the administrator GitHub's runners run as, and ask
+  # Windows to remove them.
+  windows:
+    name: Windows (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: cmd //c ver && rustc --version
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets
+      - run: cargo clippy --all-targets --all-features
+      - run: cargo test --all-features
+      - run: cargo doc --no-deps
+      - run: cargo doc --no-deps --all-features
+      # A refused removal names who refused it in Windows's own log.
+      - name: Windows's removal log
+        if: failure()
+        shell: pwsh
+        run: Get-WinEvent -MaxEvents 100 -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-PnP' } | Format-List TimeCreated, Id, Message
+
+  # Where the system does not ask, the crate compiles, `start` answers
+  # `Unsupported`, and `testing` works.
+  elsewhere:
+    name: Elsewhere (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -75,8 +102,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install 1.85.0 --profile minimal
+      - run: rustup toolchain install 1.85.0 --profile minimal --target x86_64-pc-windows-msvc
       - run: cargo +1.85.0 check --lib --all-features
+      - run: cargo +1.85.0 check --lib --all-features --target x86_64-pc-windows-msvc
 
   # What crates.io would receive, built from the package alone.
   package:

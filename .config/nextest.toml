@@ -1,12 +1,12 @@
-# Disk Arbitration asks about one unmount at a time across the whole system,
-# so the tests on a real session run one at a time. `cargo test` runs them so
-# through `RUST_TEST_THREADS` and a lock in `tests/support`; nextest runs each
-# test in a process of its own, where that lock cannot reach, so it is told
-# here.
+# The system asks about one unmount at a time across the whole system, so the
+# tests on a real system run one at a time: `session` on macOS, `windows` on
+# Windows. `cargo test` runs them so through `RUST_TEST_THREADS` and a lock in
+# `tests/support`; nextest runs each test in a process of its own, where that
+# lock cannot reach, so it is told here.
 
 [test-groups]
-disk-arbitration = { max-threads = 1 }
+real-system = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(session)'
-test-group = 'disk-arbitration'
+filter = 'binary(session) | binary(windows)'
+test-group = 'real-system'

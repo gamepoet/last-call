@@ -55,10 +55,10 @@ cargo add --dev last-call --features testing
 ### Requirements
 
 - Rust 1.85 or newer.
-- A system that asks before it unmounts: today, macOS. Everywhere else the
-  crate compiles and `VolumeWatcher::start` returns `StartError::Unsupported`,
-  so a program that runs on several systems needs no conditional code of its
-  own.
+- A system that asks before it unmounts: today, macOS and Windows.
+  Everywhere else the crate compiles and `VolumeWatcher::start` returns
+  `StartError::Unsupported`, so a program that runs on several systems needs
+  no conditional code of its own.
 
 ## Usage
 
@@ -155,10 +155,27 @@ assert!(watcher.blocking_recv().is_none());
   `diskutil` reports "Unmount was dissented by PID …" with your program's
   path.
 
+## On Windows
+
+- **Only a drive's removal is asked about**: Safely Remove Hardware, or a
+  program asking Windows to remove the drive. An unmount that leaves the
+  drive in place goes ahead without asking: Explorer's Eject on a drive with
+  removable media, as most USB sticks are, a dismount, a volume lock, a
+  virtual disk's detach. So does pulling the drive out.
+- **The deadline is 8 seconds**, from when a request reaches the watcher.
+  Windows waits about 65 seconds for an answer.
+- **On NTFS, answer within a few seconds.** Windows was seen to refuse an
+  NTFS volume's removal when the answer took 5 seconds or more, as if a file
+  were still open, however it was answered.
+- **A file still open at the deadline fails the removal**, and Windows says
+  "a program is still using it".
+
 ## Authors and acknowledgements
 
 Written by Ben Scott. Built on the [objc2](https://github.com/madsmtm/objc2)
-project's bindings to Apple's frameworks.
+project's bindings to Apple's frameworks, and Microsoft's
+[windows-sys](https://github.com/microsoft/windows-rs) bindings to the Windows
+API.
 
 ## Licence
 

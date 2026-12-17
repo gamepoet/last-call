@@ -51,9 +51,10 @@
 //!
 //! # Platforms
 //!
-//! macOS asks before it unmounts a volume. On every other system
-//! [`VolumeWatcher::start`] answers [`StartError::Unsupported`], so a program
-//! that runs on several needs no conditional code of its own.
+//! macOS asks before it unmounts a volume, and Windows before it removes a
+//! drive. On every other system [`VolumeWatcher::start`] answers
+//! [`StartError::Unsupported`], so a program that runs on several needs no
+//! conditional code of its own.
 //!
 //! ## On macOS
 //!
@@ -71,6 +72,24 @@
 //!   your process as the one that refused it, though the request was allowed.
 //! - **Each watcher has a thread of its own, named `last-call`**, which
 //!   answers macOS. None of your code runs on it.
+//!
+//! ## On Windows
+//!
+//! - **Only a drive's removal is asked about**: Safely Remove Hardware, or a
+//!   program asking Windows to remove the drive. An unmount that leaves the
+//!   drive in place goes ahead without asking: Explorer's Eject on a drive
+//!   with removable media, as most USB sticks are, a dismount, a volume lock,
+//!   a virtual disk's detach. So does pulling the drive out.
+//! - **The deadline is 8 seconds** from when a request reaches the watcher.
+//!   Windows waits about 65 seconds for an answer.
+//! - **On NTFS, answer within a few seconds.** Windows was seen to refuse an
+//!   NTFS volume's removal when the answer took 5 seconds or more, as if a
+//!   file were still open, however it was answered.
+//! - **A file still open at the deadline fails the removal**, and Windows
+//!   says a program is still using the drive.
+//! - **Each watcher has a thread of its own, named `last-call`**, which keeps
+//!   track of volumes as they come and go. Windows asks on threads of its own.
+//!   None of your code runs on any of them.
 //!
 //! # Testing
 //!
@@ -92,17 +111,25 @@
 use std::fmt;
 use std::sync::Arc;
 
-// Off macOS only the tests ask.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// Where no system asks, only the tests ask.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 mod ask;
-// Off macOS only `testing` and the tests offer requests.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// Where no system asks, only `testing` and the tests offer requests.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 mod inbox;
 #[cfg(target_os = "macos")]
 mod macos;
 mod request;
 #[cfg(feature = "testing")]
 pub mod testing;
+#[cfg(windows)]
+mod windows;
+
+// The system's side of a watcher, by one name on every system that asks.
+#[cfg(target_os = "macos")]
+use macos as system;
+#[cfg(windows)]
+use windows as system;
 
 use inbox::Inbox;
 pub use request::{Answered, UnmountRequest};
@@ -127,8 +154,8 @@ pub use request::{Answered, UnmountRequest};
 pub struct VolumeWatcher {
     inbox: Arc<Inbox>,
     /// What the system asks through; `None` for a watcher from `testing`.
-    #[cfg(target_os = "macos")]
-    system: Option<macos::Watcher>,
+    #[cfg(any(target_os = "macos", windows))]
+    system: Option<system::Watcher>,
 }
 
 impl VolumeWatcher {
@@ -139,16 +166,16 @@ impl VolumeWatcher {
     /// [`StartError::Unsupported`] on a system that does not ask, and
     /// [`StartError::Unavailable`] when it will not take the watcher.
     pub fn start() -> Result<VolumeWatcher, StartError> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let inbox = Arc::new(Inbox::default());
-            let system = macos::Watcher::start(Arc::clone(&inbox))?;
+            let system = system::Watcher::start(Arc::clone(&inbox))?;
             Ok(VolumeWatcher {
                 inbox,
                 system: Some(system),
             })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             Err(StartError::Unsupported)
         }
@@ -159,7 +186,7 @@ impl VolumeWatcher {
     pub(crate) fn unfed(inbox: Arc<Inbox>) -> VolumeWatcher {
         VolumeWatcher {
             inbox,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             system: None,
         }
     }
@@ -187,7 +214,7 @@ impl VolumeWatcher {
         // The inbox first, so the question the system has in hand waits only
         // for a request someone has already taken.
         self.inbox.stop();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(system) = &self.system {
             system.stop();
         }
@@ -204,7 +231,7 @@ impl Drop for VolumeWatcher {
 /// Why a watcher did not start.
 #[derive(Debug)]
 pub enum StartError {
-    /// The system has no way to ask: every target but macOS.
+    /// The system has no way to ask: every target but macOS and Windows.
     Unsupported,
     /// The system would not open a session, or would not register it to be
     /// asked.

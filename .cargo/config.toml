@@ -1,4 +1,4 @@
-# The tests on a real session take turns, since Disk Arbitration asks about one
+# The tests on a real system take turns, since the system asks about one
 # unmount at a time across the whole system. Running every test one at a time
 # prints each result as it finishes, instead of a queue of tests the harness
 # reports as "running for over 60 seconds" while they wait their turn.
