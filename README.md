@@ -170,6 +170,12 @@ assert!(watcher.blocking_recv().is_none());
 - **A file still open at the deadline fails the removal**, and Windows says
   "a program is still using it".
 
+## On Linux
+
+Nothing on Linux waits for an answer before it unmounts, so
+`VolumeWatcher::start` returns `StartError::Unsupported`. GNOME and KDE
+announce an unmount from their file managers, but start it without waiting.
+
 ## Authors and acknowledgements
 
 Written by Ben Scott. Built on the [objc2](https://github.com/madsmtm/objc2)
