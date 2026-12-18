@@ -40,7 +40,9 @@ mod tests {
 
     use super::*;
 
-    const DEADLINE: Duration = Duration::from_millis(300);
+    /// Long enough that a slow machine's delay in waking a thread, seen at
+    /// 130 ms on a CI runner, is not mistaken for a late or early answer.
+    const DEADLINE: Duration = Duration::from_secs(1);
 
     fn mount_point() -> Option<PathBuf> {
         Some(PathBuf::from("/Volumes/Test"))
@@ -90,7 +92,7 @@ mod tests {
         assert_eq!(ask(&inbox, mount_point(), DEADLINE), Some(Answered::Late));
         let elapsed = started.elapsed();
         assert!(elapsed >= DEADLINE, "took {elapsed:?}");
-        assert!(elapsed < DEADLINE * 4 / 3, "took {elapsed:?}");
+        assert!(elapsed < DEADLINE * 3 / 2, "took {elapsed:?}");
         assert_eq!(inbox.waiting(), 0);
     }
 
@@ -107,30 +109,41 @@ mod tests {
         assert_eq!(ask(&inbox, mount_point(), DEADLINE), Some(Answered::Late));
         let elapsed = started.elapsed();
         assert!(elapsed >= DEADLINE, "took {elapsed:?}");
-        assert!(elapsed < DEADLINE * 4 / 3, "took {elapsed:?}");
+        assert!(elapsed < DEADLINE * 3 / 2, "took {elapsed:?}");
         assert_eq!(taker.join().unwrap(), Some(Answered::Late));
     }
 
     /// The deadline counts from when the request reaches the inbox, not from
-    /// when it is taken.
+    /// when it is taken: a request taken and kept is answered before a
+    /// deadline counted from its taking would end.
     #[test]
     fn the_deadline_counts_from_the_requests_arrival() {
         let inbox = Arc::new(Inbox::default());
-        let started = Instant::now();
         let taker = thread::spawn({
             let inbox = Arc::clone(&inbox);
             move || {
                 // Taken halfway to the deadline, and kept.
                 thread::sleep(DEADLINE / 2);
                 let request = inbox.blocking_recv().expect("a request");
+                let taken = Instant::now();
                 thread::sleep(DEADLINE);
-                request.allow()
+                (taken, request.allow())
             }
         });
+        let started = Instant::now();
         assert_eq!(ask(&inbox, mount_point(), DEADLINE), Some(Answered::Late));
-        let elapsed = started.elapsed();
-        assert!(elapsed < DEADLINE * 4 / 3, "took {elapsed:?}");
-        assert_eq!(taker.join().unwrap(), Answered::Late);
+        let answered = Instant::now();
+        let (taken, allowed) = taker.join().unwrap();
+        let elapsed = answered - started;
+        assert!(elapsed >= DEADLINE, "took {elapsed:?}");
+        // Counted from its taking, it would take at least half again as long.
+        assert!(elapsed < DEADLINE * 7 / 5, "took {elapsed:?}");
+        let since_taken = answered.saturating_duration_since(taken);
+        assert!(
+            answered < taken + DEADLINE,
+            "answered {since_taken:?} after it was taken"
+        );
+        assert_eq!(allowed, Answered::Late);
     }
 
     #[test]
