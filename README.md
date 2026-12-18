@@ -176,13 +176,6 @@ Nothing on Linux waits for an answer before it unmounts, so
 `VolumeWatcher::start` returns `StartError::Unsupported`. GNOME and KDE
 announce an unmount from their file managers, but start it without waiting.
 
-## Authors and acknowledgements
-
-Written by Ben Scott. Built on the [objc2](https://github.com/madsmtm/objc2)
-project's bindings to Apple's frameworks, and Microsoft's
-[windows-sys](https://github.com/microsoft/windows-rs) bindings to the Windows
-API.
-
 ## Licence
 
 Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or
