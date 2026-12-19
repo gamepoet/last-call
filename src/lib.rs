@@ -84,12 +84,18 @@
 //!   Windows waits about 65 seconds for an answer.
 //! - **On NTFS, answer within a few seconds.** Windows was seen to refuse an
 //!   NTFS volume's removal when the answer took 5 seconds or more, as if a
-//!   file were still open, however it was answered.
+//!   file were still open, however it was answered. That was on virtual
+//!   disks; real NTFS drives were not tested.
 //! - **A file still open at the deadline fails the removal**, and Windows
 //!   says a program is still using the drive.
 //! - **Each watcher has a thread of its own, named `last-call`**, which keeps
 //!   track of volumes as they come and go. Windows asks on threads of its own.
 //!   None of your code runs on any of them.
+//!
+//! ## Not tested
+//!
+//! macOS 13, Windows 10, and on Windows, USB drives that report themselves
+//! fixed rather than removable, as most USB hard drives and SSDs do.
 //!
 //! # Testing
 //!
@@ -134,11 +140,12 @@ use windows as system;
 use inbox::Inbox;
 pub use request::{Answered, UnmountRequest};
 
-/// Asks to be told before any volume is unmounted, until it is stopped.
+/// Asks to be told before a volume is unmounted, until it is stopped.
 ///
-/// The watcher is asked about every volume the system is about to unmount,
-/// one request per volume: a whole-disk eject of three volumes is three
-/// requests. Each waits on the watcher, in the order the system asked, until
+/// The watcher is asked whenever the system asks, one request per volume: a
+/// whole-disk eject of three volumes is three requests. On macOS that is every
+/// unmount of a mounted volume; on Windows, only a drive's removal. Each waits
+/// on the watcher, in the order the system asked, until
 /// [`recv`](VolumeWatcher::recv) or
 /// [`blocking_recv`](VolumeWatcher::blocking_recv) takes it. There is no
 /// filter: a request for a volume you do not care about is simply dropped,
@@ -233,8 +240,7 @@ impl Drop for VolumeWatcher {
 pub enum StartError {
     /// The system has no way to ask: every target but macOS and Windows.
     Unsupported,
-    /// The system would not open a session, or would not register it to be
-    /// asked.
+    /// The system would not register the watcher to be asked.
     Unavailable,
 }
 
@@ -243,7 +249,7 @@ impl fmt::Display for StartError {
         f.write_str(match self {
             StartError::Unsupported => "this system does not ask before a volume is unmounted",
             StartError::Unavailable => {
-                "the system would not open a session to be asked before a volume is unmounted"
+                "the system would not register the watcher to be asked before a volume is unmounted"
             }
         })
     }

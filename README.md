@@ -10,7 +10,7 @@ briefly for each answer. A program that answers can close what it holds
 first, so the eject succeeds.
 
 `last-call` answers that question for a Rust program. A `VolumeWatcher` asks
-to be told before any volume is unmounted. Your code takes each question from
+to be told before a volume is unmounted. Your code takes each question from
 it as an `UnmountRequest`, lets go of the volume, then allows the request.
 
 - **Safe.** The system's calls are wrapped behind a safe API, so your code
@@ -59,6 +59,9 @@ cargo add --dev last-call --features testing
   Everywhere else the crate compiles and `VolumeWatcher::start` returns
   `StartError::Unsupported`, so a program that runs on several systems needs
   no conditional code of its own.
+- Not tested: macOS 13, Windows 10, and on Windows, USB drives that report
+  themselves fixed rather than removable, as most USB hard drives and SSDs
+  do.
 
 ## Usage
 
@@ -166,7 +169,8 @@ assert!(watcher.blocking_recv().is_none());
   Windows waits about 65 seconds for an answer.
 - **On NTFS, answer within a few seconds.** Windows was seen to refuse an
   NTFS volume's removal when the answer took 5 seconds or more, as if a file
-  were still open, however it was answered.
+  were still open, however it was answered. That was on virtual disks; real
+  NTFS drives were not tested.
 - **A file still open at the deadline fails the removal**, and Windows says
   "a program is still using it".
 
