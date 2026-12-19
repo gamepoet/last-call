@@ -17,13 +17,15 @@
 //! a PowerShell takes 20 to 30 seconds longer to start, and `diskpart` does
 //! not.
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{note, run, timed};
+use super::{note, timed};
 
 /// The prefix of every test disk's folder, which names the process that made
 /// it: `last-call-test-lc<pid>n<counter>`.
@@ -206,15 +208,59 @@ impl Disk {
     }
 
     /// Asks Windows to remove the disk, on a thread of its own, since the
-    /// removal waits for every answer before it returns.
+    /// removal waits for every answer before it returns. Returns once the
+    /// removal is about to call Windows, so a test's patience counts from
+    /// there: on some of GitHub's Arm runners, PowerShell takes more than half
+    /// a minute to get that far.
     pub fn remove_in_background(&self) -> thread::JoinHandle<Removed> {
         let dir = self.dir.clone();
         let vhdx = self.vhdx.clone();
-        thread::spawn(move || {
+        let (ready_tx, ready) = mpsc::channel();
+        let removal = thread::spawn(move || {
             note(format_args!("asked Windows to remove {}", vhdx.display()));
-            let output = timed("the removal returned", || {
-                powershell(&dir, "remove.ps1", REMOVE, &vhdx)
-            });
+            let started = Instant::now();
+            let script = dir.join("remove.ps1");
+            std::fs::write(&script, REMOVE).expect("write the removal's script");
+            let mut child = Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&script)
+                .arg(&vhdx)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("run PowerShell");
+            let mut output = String::new();
+            let stdout = child.stdout.take().expect("PowerShell's output");
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if line.starts_with("located in ") {
+                    let _ = ready_tx.send(());
+                }
+                output.push_str(&line);
+                output.push('\n');
+            }
+            // A script that ended before it located the disk lets the test go
+            // on too, to fail on what it said.
+            drop(ready_tx);
+            let ended = child.wait_with_output().expect("wait for PowerShell");
+            note(format_args!(
+                "the removal returned, in {:.3}s",
+                started.elapsed().as_secs_f64()
+            ));
+            note(format_args!(
+                "the removal said: {}",
+                output.trim().replace('\n', "; ")
+            ));
+            assert!(
+                ended.status.success(),
+                "the removal failed: {output}{}",
+                String::from_utf8_lossy(&ended.stderr)
+            );
             // When the removal returned: before the detach that followed it.
             let detaching = output
                 .lines()
@@ -222,10 +268,6 @@ impl Disk {
                 .and_then(|rest| rest.strip_suffix(" ms")?.parse().ok())
                 .map_or(Duration::ZERO, Duration::from_millis);
             let at = Instant::now() - detaching;
-            note(format_args!(
-                "the removal said: {}",
-                output.trim().replace("\r\n", "; ")
-            ));
             let fields: Vec<&str> = output
                 .lines()
                 .find_map(|line| line.trim().strip_prefix("removal "))
@@ -238,7 +280,9 @@ impl Disk {
                 output,
                 at,
             }
-        })
+        });
+        let _ = ready.recv_timeout(Duration::from_secs(300));
+        removal
     }
 
     /// Asks Windows to remove the disk, and waits for the removal to return.
@@ -294,27 +338,6 @@ fn diskpart(dir: &Path, name: &str, script: &str) -> std::io::Result<Output> {
     let path = dir.join(name);
     std::fs::write(&path, script)?;
     Command::new("diskpart").arg("/s").arg(&path).output()
-}
-
-/// Runs `body`, saved as `name` in `dir`, with `vhdx` as its argument, and
-/// returns what it printed. It must succeed.
-fn powershell(dir: &Path, name: &str, body: &str, vhdx: &Path) -> String {
-    let script = dir.join(name);
-    std::fs::write(&script, body).expect("write a PowerShell script");
-    let script = script.to_str().expect("a UTF-8 temporary path");
-    let vhdx = vhdx.to_str().expect("a UTF-8 temporary path");
-    run(
-        "powershell",
-        &[
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            script,
-            vhdx,
-        ],
-    )
 }
 
 /// Whether the volume at `mount` is there.

@@ -165,7 +165,9 @@ impl Image {
     /// Ejects the whole image with `diskutil eject`, on a thread of its own,
     /// since `diskutil` waits for every answer before it returns. A failed
     /// eject's output ends with what `lsof` finds open on each volume still
-    /// mounted, since `diskutil` does not always name who held it.
+    /// mounted, and on the disk's devices, since `diskutil` does not always
+    /// name who held it: on an Intel runner, every volume unmounted and the
+    /// disk's own eject then failed busy.
     pub fn eject_in_background(&self) -> thread::JoinHandle<Ejected> {
         let device = self.device.clone();
         let mounts = self.mounts.clone();
@@ -188,6 +190,10 @@ impl Image {
                         open_on(mount)
                     ));
                 }
+                said.push_str(&format!(
+                    "\nopen on {device}'s devices:\n{}",
+                    open_devices(&device)
+                ));
             }
             Ejected {
                 succeeded: output.status.success(),
@@ -217,11 +223,40 @@ impl Drop for Image {
 /// What `lsof` finds open on the file system mounted at `mount`, one file a
 /// line with the process holding it.
 fn open_on(mount: &Path) -> String {
-    match Command::new("/usr/sbin/lsof")
-        .args(["-n", "-P", "+f", "--"])
-        .arg(mount)
-        .output()
-    {
+    let mount = mount.to_str().expect("a UTF-8 mount point");
+    lsof(&["-n", "-P", "+f", "--", mount])
+}
+
+/// What `lsof` finds open on the disk `device`, as `/dev/disk4`: the disk
+/// and its partitions, and their raw devices, `/dev/rdisk4…`.
+fn open_devices(device: &str) -> String {
+    let raw = device.replacen("/dev/disk", "/dev/rdisk", 1);
+    let is_ours = |word: &str| {
+        [device, raw.as_str()].iter().any(|disk| {
+            word.strip_prefix(disk)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('s'))
+        })
+    };
+    lsof(&["-n", "-P"])
+        .lines()
+        .filter(|line| line.split_whitespace().any(is_ours))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// What `lsof` prints with `args`: as root where `sudo` needs no password, as
+/// on GitHub's runners, since only root sees every process's files; as the
+/// user elsewhere.
+fn lsof(args: &[&str]) -> String {
+    let as_root = Command::new("sudo")
+        .args(["-n", "/usr/sbin/lsof"])
+        .args(args)
+        .output();
+    let output = match as_root {
+        Ok(output) if output.status.success() || !output.stdout.is_empty() => Ok(output),
+        _ => Command::new("/usr/sbin/lsof").args(args).output(),
+    };
+    match output {
         Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
         Err(e) => format!("lsof: {e}"),
     }
