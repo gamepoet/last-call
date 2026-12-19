@@ -84,8 +84,9 @@ reported only "Volume failed to eject". `diskarbitrationd` logged "unable to
 eject /dev/disk5 (status code 0x00000010)", busy, and `lsof`, run as root
 just after, found `storagekitd`, which does the eject for `diskutil`, with
 the disk's raw device `/dev/rdisk5` open. A forced `hdiutil detach` a moment
-later failed the same way. Not seen on the Mac above. Nothing a watcher
-answers is involved: the tests try such an eject again.
+later failed the same way, and retrying `diskutil eject` three times over
+4 s failed each time. Not seen on the Mac above. Nothing a watcher answers is
+involved: the tests count such an eject as one that went ahead.
 
 ## What a watcher costs
 
