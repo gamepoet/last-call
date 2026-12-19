@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::{note, run};
 
@@ -123,35 +123,56 @@ impl Image {
                     path_arg,
                 ],
             );
-        } else {
-            // `hdiutil` makes one volume at most, so the partitions are cut
-            // by `diskutil` on the image attached unmounted, which mounts
-            // them; the image is then ejected, to attach hidden below.
-            let size = format!("{}m", count * 16 + 8);
-            run(
-                "hdiutil",
-                &[
-                    "create", "-quiet", "-size", &size, "-layout", "NONE", path_arg,
-                ],
-            );
-            let (device, _) = attach(&path, &["-nomount"]);
-            let mut args = vec![
-                "partitionDisk".to_owned(),
-                device.clone(),
-                count.to_string(),
-                "GPT".to_owned(),
-            ];
-            for i in 0..count {
-                let size = if i + 1 == count { "R" } else { "16M" };
-                args.extend(["JHFS+".to_owned(), name(i), size.to_owned()]);
-            }
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            run("diskutil", &args);
-            eject_new(&device);
+            let (device, mounts) = attach(&path, &["-nobrowse"]);
+            assert_eq!(mounts.len(), 1, "{device} mounted {mounts:?}");
+            return Image {
+                dir,
+                device,
+                mounts,
+            };
         }
 
-        let (device, mounts) = attach(&path, &["-nobrowse"]);
-        assert_eq!(mounts.len(), count, "{device} mounted {mounts:?}");
+        // `hdiutil` makes one volume at most, so the partitions are cut by
+        // `diskutil` on the image attached unmounted, which mounts them where
+        // Finder shows them; they are unmounted, and mounted again hidden.
+        // Never ejected and attached again: on GitHub's runners, the eject of
+        // a disk just partitioned was refused for half a minute (see
+        // `eject_in_background`).
+        let size = format!("{}m", count * 16 + 8);
+        run(
+            "hdiutil",
+            &[
+                "create", "-quiet", "-size", &size, "-layout", "NONE", path_arg,
+            ],
+        );
+        let (device, _) = attach(&path, &["-nomount"]);
+        let mut args = vec![
+            "partitionDisk".to_owned(),
+            device.clone(),
+            count.to_string(),
+            "GPT".to_owned(),
+        ];
+        for i in 0..count {
+            let size = if i + 1 == count { "R" } else { "16M" };
+            args.extend(["JHFS+".to_owned(), name(i), size.to_owned()]);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        run("diskutil", &args);
+        run("diskutil", &["unmountDisk", &device]);
+        let list = run("diskutil", &["list", &device]);
+        let mounts = (0..count)
+            .map(|i| {
+                // `   2:   Apple_HFS lc…v1   16.0 MB   disk4s2`
+                let slice = list
+                    .lines()
+                    .find(|line| line.split_whitespace().any(|w| w == name(i)))
+                    .and_then(|line| line.split_whitespace().last())
+                    .unwrap_or_else(|| panic!("{device} has no {}: {list}", name(i)));
+                run("diskutil", &["mount", "-mountOptions", "nobrowse", slice]);
+                mount_point(&format!("/dev/{slice}"))
+                    .unwrap_or_else(|| panic!("/dev/{slice} is not mounted"))
+            })
+            .collect();
         Image {
             dir,
             device,
@@ -281,42 +302,24 @@ fn lsof(args: &[&str]) -> String {
     }
 }
 
+/// Where `device`, as `/dev/disk4s2`, is mounted, by the system's mount
+/// table.
+fn mount_point(device: &str) -> Option<PathBuf> {
+    let output = Command::new("/sbin/mount").output().expect("run mount");
+    let prefix = format!("{device} on ");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| {
+            let rest = line.strip_prefix(&prefix)?;
+            Some(PathBuf::from(&rest[..rest.rfind(" (")?]))
+        })
+}
+
 /// Whether anything is mounted at `mount`, by the system's mount table.
 pub fn is_mounted(mount: &Path) -> bool {
     let output = Command::new("/sbin/mount").output().expect("run mount");
     let needle = format!(" on {} (", mount.display());
     String::from_utf8_lossy(&output.stdout).contains(&needle)
-}
-
-/// Ejects an image whose volumes were mounted a moment ago. Something on
-/// the Mac may still be looking at them, as on a CI runner, which refused
-/// one such eject with "Volume failed to eject": it is tried again for a
-/// while before the test fails.
-fn eject_new(device: &str) {
-    let started = Instant::now();
-    loop {
-        let output = Command::new("diskutil")
-            .args(["eject", device])
-            .output()
-            .expect("run diskutil");
-        if output.status.success() {
-            return;
-        }
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "diskutil eject {device} failed for 30 s: {said}"
-        );
-        note(format_args!(
-            "diskutil eject {device} failed, trying again: {}",
-            said.trim()
-        ));
-        thread::sleep(Duration::from_secs(1));
-    }
 }
 
 /// Attaches `path` with `extra` options, and returns its device and the
