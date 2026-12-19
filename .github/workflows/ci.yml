@@ -59,22 +59,30 @@ jobs:
       matrix:
         os: [windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # While the ARM runner's slow tests are measured: 20 once understood.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - run: cmd //c ver && rustc --version
+      # Whether Defender scans what the tests make, which may slow them.
+      - name: Defender
+        continue-on-error: true
+        shell: pwsh
+        run: Get-MpComputerStatus | Format-List AMRunningMode, AntivirusEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled
       - run: cargo fmt --check
       - run: cargo clippy --all-targets
       - run: cargo clippy --all-targets --all-features
-      - run: cargo test --all-features
+      # `--nocapture` shows each step's time, from `tests/support`.
+      - run: cargo test --all-features -- --nocapture
       - run: cargo doc --no-deps
       - run: cargo doc --no-deps --all-features
-      # A refused removal names who refused it in Windows's own log.
+      # A refused removal names who refused it in Windows's own log; while the
+      # ARM runner's slow tests are measured, the log is shown every time.
       - name: Windows's removal log
-        if: failure()
+        if: always()
         shell: pwsh
-        run: Get-WinEvent -MaxEvents 100 -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-PnP' } | Format-List TimeCreated, Id, Message
+        run: Get-WinEvent -MaxEvents 400 -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-PnP' } | Format-List TimeCreated, Id, Message
 
   # Where the system does not ask, the crate compiles, `start` answers
   # `Unsupported`, and `testing` works.

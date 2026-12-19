@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::run;
+use super::{note, run, timed};
 
 /// The prefix of every test disk's folder, which names the process that made
 /// it: `last-call-test-lc<pid>n<counter>`.
@@ -32,9 +32,11 @@ pub(super) const FOLDER_PREFIX: &str = "last-call-test-lc";
 pub const VETO_FILE_OPEN: u32 = 6;
 
 /// The removal: finds the disk's device and asks Windows to remove it,
-/// printing `removal <CONFIGRET> <veto type> <veto name>`.
+/// printing `removal <CONFIGRET> <veto type> <veto name>`, and how long each
+/// part took.
 const REMOVE: &str = r#"param([string]$Image)
 $ErrorActionPreference = 'Stop'
+$clock = [Diagnostics.Stopwatch]::StartNew()
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -46,16 +48,20 @@ public static class LastCallTestPnp {
     public static extern int CM_Query_And_Remove_SubTreeW(uint devInst, out int vetoType, StringBuilder vetoName, uint nameLength, uint flags);
 }
 '@
+"compiled in $($clock.ElapsedMilliseconds) ms"
 $number = (Get-DiskImage -ImagePath $Image | Get-Disk).Number
 $id = (Get-CimInstance Win32_DiskDrive -Filter "Index=$number").PNPDeviceID
 [uint32]$devInst = 0
 $located = [LastCallTestPnp]::CM_Locate_DevNodeW([ref]$devInst, $id, 0)
 if ($located -ne 0) { throw "CM_Locate_DevNodeW($id): CONFIGRET $located" }
+"located in $($clock.ElapsedMilliseconds) ms"
 [int]$veto = 0
 $name = New-Object System.Text.StringBuilder 512
 # CM_REMOVE_NO_RESTART: the disk stays removed until it is detached.
 $result = [LastCallTestPnp]::CM_Query_And_Remove_SubTreeW($devInst, [ref]$veto, $name, 512, 2)
-"removal $result $veto $name"
+"removed in $($clock.ElapsedMilliseconds) ms"
+# The name is a device path, printable ASCII; what follows it is not.
+"removal $result $veto $($name.ToString() -replace '[^\x20-\x7E].*$', '')"
 "#;
 
 /// The disk's drive letters, in partition order, as `E:\`, one a line.
@@ -86,7 +92,9 @@ pub(super) fn sweep_leftovers() {
             .and_then(|rest| rest.split('n').next());
         if pid.is_some_and(|pid| !is_running(pid)) {
             let dir = entry.path();
-            detach(&dir, &dir.join("disk.vhdx"));
+            timed(format_args!("swept {}", dir.display()), || {
+                detach(&dir, &dir.join("disk.vhdx"))
+            });
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -158,11 +166,13 @@ impl Disk {
         }
         let script_path = dir.join("make.txt");
         std::fs::write(&script_path, script).expect("write the diskpart script");
-        let output = Command::new("diskpart")
-            .arg("/s")
-            .arg(&script_path)
-            .output()
-            .expect("run diskpart");
+        let output = timed(format_args!("made {file} with diskpart"), || {
+            Command::new("diskpart")
+                .arg("/s")
+                .arg(&script_path)
+                .output()
+        })
+        .expect("run diskpart");
         assert!(
             output.status.success(),
             "diskpart failed; the tests on Windows need an elevated shell: {}",
@@ -171,23 +181,25 @@ impl Disk {
 
         // Windows may finish lettering the volumes just after `diskpart`.
         let started = Instant::now();
-        let mounts = loop {
-            let mounts: Vec<PathBuf> = powershell(&dir, "letters.ps1", LETTERS, &vhdx)
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(PathBuf::from)
-                .collect();
-            if mounts.len() == count && mounts.iter().all(|m| m.exists()) {
-                break mounts;
+        let mounts = timed(format_args!("found {file}'s letters"), || {
+            loop {
+                let mounts: Vec<PathBuf> = powershell(&dir, "letters.ps1", LETTERS, &vhdx)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+                if mounts.len() == count && mounts.iter().all(|m| m.exists()) {
+                    break mounts;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(20),
+                    "{} lettered {mounts:?}",
+                    vhdx.display()
+                );
+                thread::sleep(Duration::from_millis(250));
             }
-            assert!(
-                started.elapsed() < Duration::from_secs(20),
-                "{} lettered {mounts:?}",
-                vhdx.display()
-            );
-            thread::sleep(Duration::from_millis(250));
-        };
+        });
         Disk { dir, vhdx, mounts }
     }
 
@@ -202,8 +214,15 @@ impl Disk {
         let dir = self.dir.clone();
         let vhdx = self.vhdx.clone();
         thread::spawn(move || {
-            let output = powershell(&dir, "remove.ps1", REMOVE, &vhdx);
+            note(format_args!("asked Windows to remove {}", vhdx.display()));
+            let output = timed("the removal returned", || {
+                powershell(&dir, "remove.ps1", REMOVE, &vhdx)
+            });
             let at = Instant::now();
+            note(format_args!(
+                "the removal said: {}",
+                output.trim().replace("\r\n", "; ")
+            ));
             let fields: Vec<&str> = output
                 .lines()
                 .find_map(|line| line.trim().strip_prefix("removal "))
@@ -229,7 +248,9 @@ impl Disk {
 
 impl Drop for Disk {
     fn drop(&mut self) {
-        detach(&self.dir, &self.vhdx);
+        timed(format_args!("detached {}", self.vhdx.display()), || {
+            detach(&self.dir, &self.vhdx)
+        });
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

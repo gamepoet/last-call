@@ -15,12 +15,13 @@ pub use macos::*;
 #[cfg(windows)]
 pub use windows::*;
 
+use std::fmt::Display;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use last_call::{UnmountRequest, VolumeWatcher};
 
@@ -46,7 +47,8 @@ impl Watching {
     /// Starts a watcher, and a thread that takes each of its requests and
     /// hands it to `take`.
     pub fn with(mut take: impl FnMut(UnmountRequest) + Send + 'static) -> Watching {
-        let watcher = Arc::new(VolumeWatcher::start().expect("a watcher starts"));
+        let watcher = timed("started a watcher", VolumeWatcher::start);
+        let watcher = Arc::new(watcher.expect("a watcher starts"));
         thread::spawn({
             let watcher = Arc::clone(&watcher);
             move || {
@@ -77,6 +79,10 @@ pub fn watch(mounts: &[PathBuf]) -> (Watching, Receiver<UnmountRequest>) {
     let mounts = mounts.to_vec();
     let watching = Watching::with(move |request| {
         if mounts.iter().any(|mount| mount == request.mount_point()) {
+            note(format_args!(
+                "asked about {}",
+                request.mount_point().display()
+            ));
             let _ = tx.send(request);
         }
     });
@@ -100,3 +106,23 @@ fn run(program: &str, args: &[&str]) -> String {
 
 /// Waits a generous while for something the system does in its own time.
 pub const PATIENCE: Duration = Duration::from_secs(40);
+
+/// Says on stderr what happened, and when, counted from the first note: a
+/// slow run shows where its time went. The test harness shows a test's notes
+/// when it fails, and every note under `--nocapture`.
+pub fn note(what: impl Display) {
+    static FIRST: OnceLock<Instant> = OnceLock::new();
+    let first = *FIRST.get_or_init(Instant::now);
+    eprintln!("[{:9.3}s] {what}", first.elapsed().as_secs_f64());
+}
+
+/// Runs `f`, and notes how long `what` took.
+pub fn timed<T>(what: impl Display, f: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let value = f();
+    note(format_args!(
+        "{what}, in {:.3}s",
+        started.elapsed().as_secs_f64()
+    ));
+    value
+}
