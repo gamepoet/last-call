@@ -5,18 +5,20 @@
 //! are formatted exFAT and given drive letters. Not NTFS: Windows refuses an
 //! NTFS volume's removal when its answer took more than a few seconds
 //! (`docs/windows.md`), so the tests of the deadline would test that instead.
-//! Dropping it detaches it,
-//! whatever the test did. Folder names carry the process id and a counter, so
-//! no two tests, or two runs, share one.
+//! Dropping it detaches it, with `diskpart` too, whatever the test did.
+//! Folder names carry the process id and a counter, so no two tests, or two
+//! runs, share one.
 //!
 //! A removal asks Windows to remove the disk's device, as Safely Remove
 //! Hardware does for a drive: `CM_Query_And_Remove_SubTreeW`, called from
 //! PowerShell, since the tests hold no `unsafe`. Safely Remove's own call,
 //! `CM_Request_Device_EjectW`, refuses a virtual disk, which cannot be
-//! ejected.
+//! ejected. Everything else is `diskpart`'s: on some of GitHub's Arm runners
+//! a PowerShell takes 20 to 30 seconds longer to start, and `diskpart` does
+//! not.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,7 +35,9 @@ pub const VETO_FILE_OPEN: u32 = 6;
 
 /// The removal: finds the disk's device and asks Windows to remove it,
 /// printing `removal <CONFIGRET> <veto type> <veto name>`, and how long each
-/// part took.
+/// part took. A removed disk is detached here: once its device is gone,
+/// `diskpart` takes it for detached already, and only the disk image's own
+/// detach, which is PowerShell's, lets go of it.
 const REMOVE: &str = r#"param([string]$Image)
 $ErrorActionPreference = 'Stop'
 $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -62,20 +66,12 @@ $result = [LastCallTestPnp]::CM_Query_And_Remove_SubTreeW($devInst, [ref]$veto, 
 "removed in $($clock.ElapsedMilliseconds) ms"
 # The name is a device path, printable ASCII; what follows it is not.
 "removal $result $veto $($name.ToString() -replace '[^\x20-\x7E].*$', '')"
+if ($result -eq 0) {
+    $detaching = [Diagnostics.Stopwatch]::StartNew()
+    Dismount-DiskImage -ImagePath $Image | Out-Null
+    "detached in $($detaching.ElapsedMilliseconds) ms"
+}
 "#;
-
-/// The disk's drive letters, in partition order, as `E:\`, one a line.
-const LETTERS: &str = r#"param([string]$Image)
-$ErrorActionPreference = 'Stop'
-Get-DiskImage -ImagePath $Image | Get-Disk | Get-Partition |
-    Where-Object DriveLetter | Sort-Object PartitionNumber |
-    ForEach-Object { "$($_.DriveLetter):\" }
-"#;
-
-/// Detaches the disk, if it is attached.
-const DETACH: &str = r"param([string]$Image)
-Dismount-DiskImage -ImagePath $Image -ErrorAction SilentlyContinue | Out-Null
-";
 
 /// A run stopped by Ctrl-C never drops its disks, so they stay attached and
 /// their folders stay behind. Detaches and deletes those whose process is
@@ -92,8 +88,17 @@ pub(super) fn sweep_leftovers() {
             .and_then(|rest| rest.split('n').next());
         if pid.is_some_and(|pid| !is_running(pid)) {
             let dir = entry.path();
+            // Removed, it is detached only by PowerShell; this is rare.
             timed(format_args!("swept {}", dir.display()), || {
-                detach(&dir, &dir.join("disk.vhdx"))
+                let vhdx = dir.join("disk.vhdx");
+                detach(&dir, &vhdx);
+                let _ = Command::new("powershell")
+                    .args(["-NoProfile", "-NonInteractive", "-Command"])
+                    .arg(format!(
+                        "Dismount-DiskImage -ImagePath '{}' -ErrorAction SilentlyContinue",
+                        vhdx.display()
+                    ))
+                    .output();
             });
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -156,50 +161,42 @@ impl Disk {
         for i in 0..count {
             let size = if i + 1 == count { "" } else { " size=32" };
             // exFAT labels are 11 characters at most, so the folder names the
-            // run, not the label. `noerr`: Windows may have given the volume a
-            // letter already.
+            // run, not the label, which names the partition. `noerr`: Windows
+            // may have given the volume a letter already.
             script.push_str(&format!(
                 "create partition primary{size}\n\
-                 format fs=exfat quick label=lastcall{i}\n\
-                 assign noerr\n"
+                 format fs=exfat quick label={}\n\
+                 assign noerr\n",
+                label(i)
             ));
         }
-        let script_path = dir.join("make.txt");
-        std::fs::write(&script_path, script).expect("write the diskpart script");
+        // The volumes, with their letters and labels.
+        script.push_str("detail disk\n");
         let output = timed(format_args!("made {file} with diskpart"), || {
-            Command::new("diskpart")
-                .arg("/s")
-                .arg(&script_path)
-                .output()
+            diskpart(&dir, "make.txt", &script)
         })
         .expect("run diskpart");
+        let said = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success(),
-            "diskpart failed; the tests on Windows need an elevated shell: {}",
-            String::from_utf8_lossy(&output.stdout)
+            "diskpart failed; the tests on Windows need an elevated shell: {said}"
         );
+        let mounts: Vec<PathBuf> = (0..count)
+            .map(|i| {
+                letter(&said, &label(i))
+                    .unwrap_or_else(|| panic!("diskpart lettered no {}: {said}", label(i)))
+            })
+            .collect();
 
-        // Windows may finish lettering the volumes just after `diskpart`.
+        // A volume can be lettered a moment before it is there.
         let started = Instant::now();
-        let mounts = timed(format_args!("found {file}'s letters"), || {
-            loop {
-                let mounts: Vec<PathBuf> = powershell(&dir, "letters.ps1", LETTERS, &vhdx)
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .map(PathBuf::from)
-                    .collect();
-                if mounts.len() == count && mounts.iter().all(|m| m.exists()) {
-                    break mounts;
-                }
-                assert!(
-                    started.elapsed() < Duration::from_secs(20),
-                    "{} lettered {mounts:?}",
-                    vhdx.display()
-                );
-                thread::sleep(Duration::from_millis(250));
-            }
-        });
+        while !mounts.iter().all(|mount| mount.exists()) {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{mounts:?} never appeared"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
         Disk { dir, vhdx, mounts }
     }
 
@@ -218,7 +215,13 @@ impl Disk {
             let output = timed("the removal returned", || {
                 powershell(&dir, "remove.ps1", REMOVE, &vhdx)
             });
-            let at = Instant::now();
+            // When the removal returned: before the detach that followed it.
+            let detaching = output
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("detached in "))
+                .and_then(|rest| rest.strip_suffix(" ms")?.parse().ok())
+                .map_or(Duration::ZERO, Duration::from_millis);
+            let at = Instant::now() - detaching;
             note(format_args!(
                 "the removal said: {}",
                 output.trim().replace("\r\n", "; ")
@@ -255,22 +258,42 @@ impl Drop for Disk {
     }
 }
 
+/// The label of a test disk's partition `i`, counted from 0.
+fn label(i: usize) -> String {
+    format!("lastcall{i}")
+}
+
+/// The drive letter, as `E:\`, that `diskpart`'s `detail disk` gives the
+/// volume labelled `label`. In its table of volumes a letter stands between
+/// the volume's number and its label, alone in its column; a volume with no
+/// letter has its number there.
+fn letter(detail: &str, label: &str) -> Option<PathBuf> {
+    detail.lines().find_map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let at = words.iter().position(|w| w.eq_ignore_ascii_case(label))?;
+        let letter = words.get(at.checked_sub(1)?)?;
+        let letter = letter
+            .chars()
+            .next()
+            .filter(|c| letter.len() == 1 && c.is_ascii_alphabetic())?;
+        Some(PathBuf::from(format!("{letter}:\\")))
+    })
+}
+
 /// Detaches the disk at `vhdx`, if it is attached.
 fn detach(dir: &Path, vhdx: &Path) {
-    let script = dir.join("detach.ps1");
-    if std::fs::write(&script, DETACH).is_ok() {
-        let _ = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-            ])
-            .arg(&script)
-            .arg(vhdx)
-            .output();
-    }
+    let script = format!(
+        "select vdisk file=\"{}\"\ndetach vdisk noerr\n",
+        vhdx.display()
+    );
+    let _ = diskpart(dir, "detach.txt", &script);
+}
+
+/// Runs `script`, saved as `name` in `dir`, with `diskpart`.
+fn diskpart(dir: &Path, name: &str, script: &str) -> std::io::Result<Output> {
+    let path = dir.join(name);
+    std::fs::write(&path, script)?;
+    Command::new("diskpart").arg("/s").arg(&path).output()
 }
 
 /// Runs `body`, saved as `name` in `dir`, with `vhdx` as its argument, and

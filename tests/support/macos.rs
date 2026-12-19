@@ -163,22 +163,36 @@ impl Image {
     }
 
     /// Ejects the whole image with `diskutil eject`, on a thread of its own,
-    /// since `diskutil` waits for every answer before it returns.
+    /// since `diskutil` waits for every answer before it returns. A failed
+    /// eject's output ends with what `lsof` finds open on each volume still
+    /// mounted, since `diskutil` does not always name who held it.
     pub fn eject_in_background(&self) -> thread::JoinHandle<Ejected> {
         let device = self.device.clone();
+        let mounts = self.mounts.clone();
         thread::spawn(move || {
             let output = Command::new("diskutil")
                 .args(["eject", &device])
                 .output()
                 .expect("run diskutil");
+            let at = Instant::now();
+            let mut said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if !output.status.success() {
+                for mount in mounts.iter().filter(|mount| is_mounted(mount)) {
+                    said.push_str(&format!(
+                        "\nopen on {}:\n{}",
+                        mount.display(),
+                        open_on(mount)
+                    ));
+                }
+            }
             Ejected {
                 succeeded: output.status.success(),
-                output: format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                ),
-                at: Instant::now(),
+                output: said,
+                at,
             }
         })
     }
@@ -197,6 +211,19 @@ impl Drop for Image {
             .args(["detach", "-force", "-quiet", &self.device])
             .output();
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// What `lsof` finds open on the file system mounted at `mount`, one file a
+/// line with the process holding it.
+fn open_on(mount: &Path) -> String {
+    match Command::new("/usr/sbin/lsof")
+        .args(["-n", "-P", "+f", "--"])
+        .arg(mount)
+        .output()
+    {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
+        Err(e) => format!("lsof: {e}"),
     }
 }
 

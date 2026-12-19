@@ -44,10 +44,11 @@ jobs:
       - run: cargo doc --no-deps
       - run: cargo doc --no-deps --all-features
       # A test on a real session that fails is read against Disk
-      # Arbitration's own account of the unmounts.
+      # Arbitration's own account of the unmounts: its entries' first lines,
+      # without the file systems it lists on each probe.
       - name: Disk Arbitration's log
         if: failure()
-        run: /usr/bin/log show --last 20m --style compact --predicate 'process == "diskarbitrationd"' | tail -n 400
+        run: /usr/bin/log show --last 20m --style compact --predicate 'process == "diskarbitrationd"' | grep -E '^[0-9]{4}-' | grep -v 'Found FSModule' | tail -n 2000
 
   # Intel and Arm. The tests on a real system make virtual disks with
   # `diskpart`, which needs the administrator GitHub's runners run as, and ask
