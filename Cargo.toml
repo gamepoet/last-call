@@ -1,6 +1,6 @@
 [package]
 name = "last-call"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 # The oldest Rust with edition 2024. The dependencies ask for 1.71. CI checks
 # it builds.
