@@ -77,6 +77,16 @@ unmount, and `diskutil` reports the holder: "Unmount was dissented by PID
 _n_ (_path_)". `diskarbitrationd` logs the unmount itself failing ("unmounted
 disk, … failure", after it looks for busy vnodes), not an approval refused.
 
+An eject can fail after every unmount succeeded. On 2026-12-19, on GitHub's
+`macos-15` and `macos-26-intel` runners, `diskutil eject` of a disk image
+sometimes unmounted each volume, its requests allowed in time, and then
+reported only "Volume failed to eject". `diskarbitrationd` logged "unable to
+eject /dev/disk5 (status code 0x00000010)", busy, and `lsof`, run as root
+just after, found `storagekitd`, which does the eject for `diskutil`, with
+the disk's raw device `/dev/rdisk5` open. A forced `hdiutil detach` a moment
+later failed the same way. Not seen on the Mac above. Nothing a watcher
+answers is involved: the tests try such an eject again.
+
 ## What a watcher costs
 
 On 2026-12-12, on the same Mac, a release build started 0, 1, 10 and 100

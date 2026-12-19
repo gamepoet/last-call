@@ -163,27 +163,40 @@ impl Image {
     }
 
     /// Ejects the whole image with `diskutil eject`, on a thread of its own,
-    /// since `diskutil` waits for every answer before it returns. A failed
-    /// eject's output ends with what `lsof` finds open on each volume still
-    /// mounted, and on the disk's devices, since `diskutil` does not always
-    /// name who held it: on an Intel runner, every volume unmounted and the
-    /// disk's own eject then failed busy.
+    /// since `diskutil` waits for every answer before it returns.
+    ///
+    /// On GitHub's runners, an eject sometimes unmounted every volume and then
+    /// failed to eject the disk, busy: `storagekitd`, which does the eject
+    /// for `diskutil`, had the disk's raw device open. The unmounts, which are
+    /// what a watcher answers, went ahead; so when every volume is unmounted,
+    /// the eject is tried again, a few times. A failed eject's output ends
+    /// with what `lsof` finds open on each volume still mounted, and on the
+    /// disk's devices, since `diskutil` does not always name who held it.
     pub fn eject_in_background(&self) -> thread::JoinHandle<Ejected> {
         let device = self.device.clone();
         let mounts = self.mounts.clone();
         thread::spawn(move || {
-            let output = Command::new("diskutil")
-                .args(["eject", &device])
-                .output()
-                .expect("run diskutil");
-            let at = Instant::now();
-            let mut said = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            if !output.status.success() {
-                for mount in mounts.iter().filter(|mount| is_mounted(mount)) {
+            let mut at = None;
+            let mut said = String::new();
+            for attempt in 1..=3 {
+                let output = Command::new("diskutil")
+                    .args(["eject", &device])
+                    .output()
+                    .expect("run diskutil");
+                // When the unmounts went through: the first attempt's return.
+                let at = *at.get_or_insert_with(Instant::now);
+                said.push_str(&String::from_utf8_lossy(&output.stdout));
+                said.push_str(&String::from_utf8_lossy(&output.stderr));
+                if output.status.success() {
+                    return Ejected {
+                        succeeded: true,
+                        output: said,
+                        at,
+                    };
+                }
+                let mounted: Vec<&PathBuf> =
+                    mounts.iter().filter(|mount| is_mounted(mount)).collect();
+                for mount in &mounted {
                     said.push_str(&format!(
                         "\nopen on {}:\n{}",
                         mount.display(),
@@ -194,12 +207,20 @@ impl Image {
                     "\nopen on {device}'s devices:\n{}",
                     open_devices(&device)
                 ));
+                if !mounted.is_empty() || attempt == 3 {
+                    return Ejected {
+                        succeeded: false,
+                        output: said,
+                        at,
+                    };
+                }
+                note(format_args!(
+                    "every volume unmounted, but {device} did not eject: {}",
+                    said.trim().replace('\n', "; ")
+                ));
+                thread::sleep(Duration::from_secs(1));
             }
-            Ejected {
-                succeeded: output.status.success(),
-                output: said,
-                at,
-            }
+            unreachable!("the third attempt returns")
         })
     }
 
