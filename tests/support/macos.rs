@@ -79,8 +79,8 @@ pub struct Image {
 /// How an eject went.
 #[derive(Debug)]
 pub struct Ejected {
-    /// Whether the eject went ahead: every volume unmounted. The disk's own
-    /// eject, after them, may still have failed (see `eject_in_background`).
+    /// Whether the eject went ahead: every volume unmounted, and the disk
+    /// ejected, unless `storagekitd` held it (see `eject_in_background`).
     pub succeeded: bool,
     /// What `diskutil` printed, both streams.
     pub output: String,
@@ -188,14 +188,16 @@ impl Image {
     /// Ejects the whole image with `diskutil eject`, on a thread of its own,
     /// since `diskutil` waits for every answer before it returns.
     ///
-    /// The eject went ahead once every volume is unmounted: that is what a
-    /// watcher answers. On GitHub's runners, `diskutil` sometimes unmounted
-    /// every volume and then failed to eject the disk, busy, because
-    /// `storagekitd`, which does the eject for it, held the disk's raw device
-    /// open, for longer than retrying could wait out. Such an eject counts as
-    /// one that went ahead, and is noted. A failed eject's output ends with
-    /// what `lsof` finds open on each volume still mounted, and on the disk's
-    /// devices, since `diskutil` does not always name who held it.
+    /// On GitHub's runners, `diskutil` sometimes unmounted every volume and
+    /// then failed to eject the disk, busy, because `storagekitd`, which does
+    /// the eject for it, held the disk's raw device open, for longer than
+    /// retrying could wait out. The unmounts are what a watcher answers, so
+    /// such an eject counts as one that went ahead, and is noted; but only
+    /// when `lsof` finds `storagekitd` holding the disk, so a disk kept back
+    /// by anything else, the crate included, still fails the eject. A failed
+    /// eject's output ends with what `lsof` finds open on each volume still
+    /// mounted, and on the disk's devices, since `diskutil` does not always
+    /// name who held it.
     pub fn eject_in_background(&self) -> thread::JoinHandle<Ejected> {
         let device = self.device.clone();
         let mounts = self.mounts.clone();
@@ -225,18 +227,19 @@ impl Image {
                     open_on(mount)
                 ));
             }
-            said.push_str(&format!(
-                "\nopen on {device}'s devices:\n{}",
-                open_devices(&device)
-            ));
-            if mounted.is_empty() {
+            let holders = open_devices(&device);
+            // `lsof` cuts a command's name to 9 characters.
+            let storagekitd = holders.lines().any(|line| line.starts_with("storageki"));
+            said.push_str(&format!("\nopen on {device}'s devices:\n{holders}"));
+            let went_ahead = mounted.is_empty() && storagekitd;
+            if went_ahead {
                 note(format_args!(
-                    "every volume unmounted, but {device} did not eject: {}",
+                    "every volume unmounted, but storagekitd held {device}: {}",
                     said.trim().replace('\n', "; ")
                 ));
             }
             Ejected {
-                succeeded: mounted.is_empty(),
+                succeeded: went_ahead,
                 output: said,
                 at,
             }

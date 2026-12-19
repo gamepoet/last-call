@@ -39,8 +39,10 @@ pub const VETO_FILE_OPEN: u32 = 6;
 /// printing `removal <CONFIGRET> <veto type> <veto name>`, and how long each
 /// part took. A removed disk is detached here: once its device is gone,
 /// `diskpart` takes it for detached already, and only the disk image's own
-/// detach, which is PowerShell's, lets go of it.
-const REMOVE: &str = r#"param([string]$Image)
+/// detach, which is PowerShell's, lets go of it. Before that, it says whether
+/// each of its volumes, `$Mounts` as `E:\;F:\`, went with it: `gone in …`, or
+/// `still there: …` if one remains 2 s after the removal returned.
+const REMOVE: &str = r#"param([string]$Image, [string]$Mounts)
 $ErrorActionPreference = 'Stop'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 Add-Type -TypeDefinition @'
@@ -69,6 +71,13 @@ $result = [LastCallTestPnp]::CM_Query_And_Remove_SubTreeW($devInst, [ref]$veto, 
 # The name is a device path, printable ASCII; what follows it is not.
 "removal $result $veto $($name.ToString() -replace '[^\x20-\x7E].*$', '')"
 if ($result -eq 0) {
+    $letters = $Mounts -split ';'
+    $waiting = [Diagnostics.Stopwatch]::StartNew()
+    while (@($letters | Where-Object { Test-Path $_ }).Count -gt 0 -and $waiting.ElapsedMilliseconds -lt 2000) {
+        Start-Sleep -Milliseconds 50
+    }
+    $left = @($letters | Where-Object { Test-Path $_ })
+    if ($left.Count -eq 0) { "gone in $($waiting.ElapsedMilliseconds) ms" } else { "still there: $($left -join ' ')" }
     $detaching = [Diagnostics.Stopwatch]::StartNew()
     Dismount-DiskImage -ImagePath $Image | Out-Null
     "detached in $($detaching.ElapsedMilliseconds) ms"
@@ -127,6 +136,9 @@ pub struct Disk {
 #[derive(Debug)]
 pub struct Removed {
     pub succeeded: bool,
+    /// Whether every volume of the disk was gone after a successful removal,
+    /// before the disk was detached; `false` for one that failed.
+    pub gone: bool,
     /// The veto type Windows gave, `0` for none.
     pub veto: u32,
     /// What the removal printed, both streams.
@@ -215,6 +227,12 @@ impl Disk {
     pub fn remove_in_background(&self) -> thread::JoinHandle<Removed> {
         let dir = self.dir.clone();
         let vhdx = self.vhdx.clone();
+        let mounts = self
+            .mounts
+            .iter()
+            .map(|mount| mount.display().to_string())
+            .collect::<Vec<_>>()
+            .join(";");
         let (ready_tx, ready) = mpsc::channel();
         let removal = thread::spawn(move || {
             note(format_args!("asked Windows to remove {}", vhdx.display()));
@@ -231,6 +249,7 @@ impl Disk {
                 ])
                 .arg(&script)
                 .arg(&vhdx)
+                .arg(&mounts)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -274,8 +293,10 @@ impl Disk {
                 .unwrap_or_else(|| panic!("the removal said nothing: {output}"))
                 .split(' ')
                 .collect();
+            let gone = output.lines().any(|line| line.starts_with("gone in "));
             Removed {
                 succeeded: fields.first() == Some(&"0"),
+                gone,
                 veto: fields.get(1).and_then(|v| v.parse().ok()).unwrap_or(0),
                 output,
                 at,

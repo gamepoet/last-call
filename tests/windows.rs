@@ -43,7 +43,7 @@ fn a_request_names_the_volumes_mount_point() {
 
     let removed = removal.join().unwrap();
     assert!(removed.succeeded, "{}", removed.output);
-    assert!(!is_mounted(disk.mount()));
+    assert!(removed.gone, "{}", removed.output);
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn a_file_held_open_is_closed_then_allowed_and_the_removal_succeeds() {
 
     let removed = removal.join().unwrap();
     assert!(removed.succeeded, "{}", removed.output);
-    assert!(!is_mounted(disk.mount()));
+    assert!(removed.gone, "{}", removed.output);
 }
 
 /// The crate lets the removal go ahead at the deadline, and Windows refuses
@@ -341,7 +341,7 @@ fn every_answer_lets_the_removal_go_ahead() {
         );
         let removed = removal.join().unwrap();
         assert!(removed.succeeded, "{how}: {}", removed.output);
-        assert!(!is_mounted(disk.mount()), "{how}");
+        assert!(removed.gone, "{how}: {}", removed.output);
     }
 }
 
