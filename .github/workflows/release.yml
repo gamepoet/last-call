@@ -59,11 +59,13 @@ jobs:
 
   # crates.io takes GitHub's word for which workflow this is (Trusted
   # Publishing) and gives it a token that lasts minutes, so none is stored. It
-  # knows this file by its name: renaming it needs the crate's settings
-  # changed too.
+  # knows this file and the environment by name: renaming either needs the
+  # crate's settings changed too. The repository's settings let only a
+  # version's tag use the environment, so no branch can publish.
   publish:
     name: crates.io
     needs: checks
+    environment: publish
     runs-on: macos-15
     timeout-minutes: 15
     permissions:
