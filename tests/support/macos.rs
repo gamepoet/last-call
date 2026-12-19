@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use super::run;
+use super::{note, run};
 
 /// The prefix of every test image's folder, which names the process that
 /// made it: `last-call-test-lc<pid>n<counter>`.
@@ -145,7 +145,7 @@ impl Image {
             }
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             run("diskutil", &args);
-            run("diskutil", &["eject", &device]);
+            eject_new(&device);
         }
 
         let (device, mounts) = attach(&path, &["-nobrowse"]);
@@ -205,6 +205,37 @@ pub fn is_mounted(mount: &Path) -> bool {
     let output = Command::new("/sbin/mount").output().expect("run mount");
     let needle = format!(" on {} (", mount.display());
     String::from_utf8_lossy(&output.stdout).contains(&needle)
+}
+
+/// Ejects an image whose volumes were mounted a moment ago. Something on
+/// the Mac may still be looking at them, as on a CI runner, which refused
+/// one such eject with "Volume failed to eject": it is tried again for a
+/// while before the test fails.
+fn eject_new(device: &str) {
+    let started = Instant::now();
+    loop {
+        let output = Command::new("diskutil")
+            .args(["eject", device])
+            .output()
+            .expect("run diskutil");
+        if output.status.success() {
+            return;
+        }
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "diskutil eject {device} failed for 30 s: {said}"
+        );
+        note(format_args!(
+            "diskutil eject {device} failed, trying again: {}",
+            said.trim()
+        ));
+        thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// Attaches `path` with `extra` options, and returns its device and the
